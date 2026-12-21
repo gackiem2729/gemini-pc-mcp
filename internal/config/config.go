@@ -23,11 +23,36 @@ const (
 
 // Config holds all runtime configuration for gemini-pc-mcp.
 type Config struct {
-	Server ServerConfig `yaml:"server"`
-	Tunnel TunnelConfig `yaml:"tunnel"`
-	Auth   AuthConfig   `yaml:"auth"`
-	Policy PolicyConfig `yaml:"policy"`
-	UI     UIConfig     `yaml:"ui"`
+	Server      ServerConfig      `yaml:"server"`
+	Tunnel      TunnelConfig      `yaml:"tunnel"`
+	Auth        AuthConfig        `yaml:"auth"`
+	Policy      PolicyConfig      `yaml:"policy"`
+	UI          UIConfig          `yaml:"ui"`
+	Antigravity AntigravityConfig `yaml:"antigravity"`
+}
+
+// AntigravityConfig configures the optional Antigravity CLI bridge for delegating
+// complex local MCP workflows (e.g. Revit/BIM or multi-file tasks) from Gemini Web/Spark.
+type AntigravityConfig struct {
+	Enabled            *bool    `yaml:"enabled"`
+	Backend            string   `yaml:"backend"`               // "cli" (default: agy)
+	CLIPath            string   `yaml:"cli_path"`              // optional explicit path to agy executable
+	DefaultWorkspace   string   `yaml:"default_workspace"`     // fallback working directory for jobs
+	AllowedWorkspaces  []string `yaml:"allowed_workspaces"`    // optional allowlist of workspace roots
+	AllowedMCPs        []string `yaml:"allowed_mcps"`          // advertised/allowed local MCP server names
+	DefaultModel       string   `yaml:"default_model"`         // optional default model passed to agy --model
+	DefaultEffort      string   `yaml:"default_effort"`        // optional reasoning effort (low, medium, high)
+	MaxConcurrentJobs  int      `yaml:"max_concurrent_jobs"`   // max parallel Antigravity jobs (default 2)
+	DefaultSyncWaitSec int      `yaml:"default_sync_wait_sec"` // sync wait before returning async job_id (default 25)
+	DefaultTimeoutSec  int      `yaml:"default_timeout_sec"`   // max job execution timeout in seconds (default 300)
+}
+
+// EnabledActive returns whether the Antigravity bridge tool pack is enabled (defaults true).
+func (a AntigravityConfig) EnabledActive() bool {
+	if a.Enabled == nil {
+		return true
+	}
+	return *a.Enabled
 }
 
 // UIConfig configures optional desktop overlay, system tray, and smooth mouse animation.
@@ -201,6 +226,15 @@ func DefaultConfig() *Config {
 			BorderThickness: 10,
 			IdleHideSec:     7,
 		},
+		Antigravity: AntigravityConfig{
+			Enabled:            &t,
+			Backend:            "cli",
+			AllowedMCPs:        []string{"deepbim-revit-2026", "deepbim-revit"},
+			DefaultEffort:      "medium",
+			MaxConcurrentJobs:  2,
+			DefaultSyncWaitSec: 25,
+			DefaultTimeoutSec:  300,
+		},
 	}
 }
 
@@ -325,6 +359,19 @@ func (c *Config) applyDefaults() {
 	if c.UI.IdleHideSec <= 0 {
 		c.UI.IdleHideSec = 7
 	}
+	if c.Antigravity.Backend == "" {
+		c.Antigravity.Backend = "cli"
+	}
+	c.Antigravity.Backend = strings.ToLower(strings.TrimSpace(c.Antigravity.Backend))
+	if c.Antigravity.MaxConcurrentJobs <= 0 {
+		c.Antigravity.MaxConcurrentJobs = 2
+	}
+	if c.Antigravity.DefaultSyncWaitSec <= 0 {
+		c.Antigravity.DefaultSyncWaitSec = 25
+	}
+	if c.Antigravity.DefaultTimeoutSec <= 0 {
+		c.Antigravity.DefaultTimeoutSec = 300
+	}
 }
 
 // Validate checks configuration values for safety and correctness.
@@ -355,6 +402,14 @@ func (c *Config) Validate() error {
 	case "gui", "all":
 	default:
 		return fmt.Errorf("invalid ui.overlay_mode %q: must be gui or all", c.UI.OverlayMode)
+	}
+	switch c.Antigravity.Backend {
+	case "cli":
+	default:
+		return fmt.Errorf("invalid antigravity.backend %q: must be cli", c.Antigravity.Backend)
+	}
+	if c.Antigravity.MaxConcurrentJobs < 1 || c.Antigravity.MaxConcurrentJobs > 10 {
+		return fmt.Errorf("invalid antigravity.max_concurrent_jobs %d: must be 1-10", c.Antigravity.MaxConcurrentJobs)
 	}
 	return nil
 }

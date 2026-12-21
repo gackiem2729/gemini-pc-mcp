@@ -53,6 +53,9 @@ type Engine struct {
 	auditFile *os.File
 	recent    []AuditEvent
 	recentCap int
+
+	pauseMu        sync.Mutex
+	pauseListeners []func(bool)
 }
 
 // New creates a new policy engine and opens the JSONL audit log (if configured).
@@ -162,9 +165,28 @@ func (e *Engine) Paused() bool {
 	return e.paused.Load()
 }
 
-// SetPaused toggles the global kill-switch.
+// OnPause registers a callback invoked whenever the global kill-switch state changes.
+func (e *Engine) OnPause(fn func(paused bool)) {
+	if fn == nil {
+		return
+	}
+	e.pauseMu.Lock()
+	e.pauseListeners = append(e.pauseListeners, fn)
+	e.pauseMu.Unlock()
+}
+
+// SetPaused toggles the global kill-switch and notifies registered listeners.
 func (e *Engine) SetPaused(p bool) {
-	e.paused.Store(p)
+	prev := e.paused.Swap(p)
+	if prev == p {
+		return
+	}
+	e.pauseMu.Lock()
+	listeners := append([]func(bool){}, e.pauseListeners...)
+	e.pauseMu.Unlock()
+	for _, fn := range listeners {
+		fn(p)
+	}
 }
 
 // ToolAllowed reports whether a tool is statically permitted by the active profile and disabled list.

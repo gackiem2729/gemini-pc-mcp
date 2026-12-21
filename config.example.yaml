@@ -80,3 +80,30 @@ ui:
   border_thickness: 10
   # Seconds of inactivity before automatically hiding the overlay
   idle_hide_sec: 7
+
+antigravity:
+  # Enable Antigravity bridge tools (agy_list_capabilities, agy_run_task, agy_task_status, agy_cancel_task)
+  # Lets Gemini Spark (Web/Mobile) delegate complex local MCP workflows to Antigravity on your PC.
+  enabled: true
+  # Execution backend: "cli" (uses Antigravity CLI `agy` in headless mode)
+  backend: "cli"
+  # Optional explicit path to agy executable (empty = auto-discover in PATH)
+  cli_path: ""
+  # Optional default working directory for Antigravity jobs
+  default_workspace: ""
+  # Optional allowlist of workspace roots (if non-empty, jobs can only run inside these directories)
+  allowed_workspaces: []
+  # Local MCP servers advertised and permitted for remote delegation
+  allowed_mcps:
+    - "deepbim-revit-2026"
+    - "deepbim-revit"
+  # Optional default model passed to `agy --model` (empty = CLI default)
+  default_model: ""
+  # Optional reasoning effort passed to `agy --effort` (low, medium, high)
+  default_effort: "medium"
+  # Maximum concurrent Antigravity jobs
+  max_concurrent_jobs: 2
+  # Seconds `agy_run_task` waits synchronously before returning an async job_id (reduces polling turns)
+  default_sync_wait_sec: 25
+  # Default maximum execution timeout per job in seconds
+  default_timeout_sec: 300

@@ -12,18 +12,20 @@ import (
 	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Waddah0-0/gemini-pc-mcp/internal/config"
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/platform"
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/policy"
 )
 
 // Dependencies bundles shared runtime services injected into every tool pack.
 type Dependencies struct {
-	Policy     *policy.Engine
-	Platform   platform.Platform
-	Transport  string // "http" or "stdio"
-	PublicURL  string // optional external HTTPS base URL (used for icon URLs)
-	OnActivity func(toolName, label string)
-	Registry   *Registry // populated by Register, used by the batch tool
+	Policy      *policy.Engine
+	Platform    platform.Platform
+	Antigravity config.AntigravityConfig
+	Transport   string // "http" or "stdio"
+	PublicURL   string // optional external HTTPS base URL (used for icon URLs)
+	OnActivity  func(toolName, label string)
+	Registry    *Registry // populated by Register, used by the batch tool
 }
 
 // ToolInvoker executes a registered tool with decoded JSON-style arguments.
@@ -123,6 +125,14 @@ func activityLabel(tool *mcp.Tool) string {
 		return "Gemini · Sending notification"
 	case "media_control":
 		return "Gemini · Adjusting media"
+	case "agy_list_capabilities":
+		return "Gemini · Checking Antigravity MCPs"
+	case "agy_run_task":
+		return "Gemini · Delegating to Antigravity"
+	case "agy_task_status":
+		return "Gemini · Checking Antigravity job"
+	case "agy_cancel_task":
+		return "Gemini · Cancelling Antigravity job"
 	default:
 		if tool.Title != "" {
 			return "Gemini · " + tool.Title

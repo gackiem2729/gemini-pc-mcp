@@ -164,10 +164,11 @@ func cmdStart(args []string) error {
 
 	mode := strings.ToLower(strings.TrimSpace(*transport))
 	mcpSrv := server.NewMCPServer(tools.Dependencies{
-		Policy:    pol,
-		Platform:  plat,
-		Transport: mode,
-		PublicURL: cfg.Server.PublicURL,
+		Policy:      pol,
+		Platform:    plat,
+		Antigravity: cfg.Antigravity,
+		Transport:   mode,
+		PublicURL:   cfg.Server.PublicURL,
 		OnActivity: func(toolName, label string) {
 			if toolName == "notify" {
 				// Notifications typically signal the end of a task; drop the border right away.

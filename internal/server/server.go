@@ -16,6 +16,7 @@ import (
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/auth"
 	"github.com/Waddah0-0/gemini-pc-mcp/internal/policy"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools"
+	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/antigravity"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/fs"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/gui"
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools/shell"
@@ -57,6 +58,7 @@ func NewMCPServer(deps tools.Dependencies) *mcp.Server {
 	gui.Register(srv, deps)
 	window.Register(srv, deps)
 	system.Register(srv, deps)
+	antigravity.Register(srv, deps, deps.Antigravity, nil)
 	return srv
 }
 
