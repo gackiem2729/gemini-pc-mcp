@@ -30,20 +30,35 @@ auth:
   static_client_secret: ""
 
 policy:
-  # Permission profile: "full" | "balanced" | "readonly"
-  # "full" grants complete terminal, filesystem, GUI, window, and system control.
-  profile: "full"
+  # Permission profile: "balanced" (default, recommended) | "readonly" | "full"
+  # "balanced" blocks destructive shell commands, system directory writes, and sensitive paths.
+  # Keep per-tool confirmation prompts enabled in Gemini (do NOT enable "Always Allow" for write/exec/batch tools).
+  profile: "balanced"
   # Maximum tool calls per minute (0 = unlimited)
   rate_limit_per_min: 120
   # Default shell command timeout in seconds
   default_shell_timeout_sec: 60
   # Maximum shell output bytes returned inline before truncating and spilling to a temp file
   max_output_bytes: 32768
-  # Optional list of disabled tool names
+  # Optional list of disabled tool names (e.g., ["shell_exec", "shell_session_start", "process_kill"])
   disabled_tools: []
-  # Optional path restrictions (empty = unrestricted in "full" profile)
+  # Optional path allowlist (if non-empty, only these directories are accessible)
   allowed_paths: []
-  denied_paths: []
+  # Sensitive directories blocked by default (supports %ENVVAR% and ~ expansion)
+  denied_paths:
+    - "%USERPROFILE%\\.ssh"
+    - "%USERPROFILE%\\.aws"
+    - "%USERPROFILE%\\.gnupg"
+    - "%USERPROFILE%\\.kube"
+    - "%USERPROFILE%\\.docker"
+    - "%LOCALAPPDATA%\\gemini-pc-mcp"
+    - "%LOCALAPPDATA%\\Google\\Chrome\\User Data"
+    - "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data"
+    - "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data"
+    - "%APPDATA%\\Mozilla\\Firefox\\Profiles"
+    - "%LOCALAPPDATA%\\1Password"
+    - "%LOCALAPPDATA%\\KeePass"
+    - "%APPDATA%\\Bitwarden"
   # Audit log path (empty = default %LOCALAPPDATA%\gemini-pc-mcp\audit.jsonl)
   audit_log_path: ""
 
@@ -57,8 +72,8 @@ ui:
   hide_overlay_in_capture: false
   # Smoothly animate mouse movement instead of teleporting the cursor
   smooth_mouse: true
-  # Show a Windows system tray icon in the taskbar (or pass --tray)
-  tray_enabled: false
+  # Show a Windows system tray icon in the taskbar for instant Pause/Resume kill-switch
+  tray_enabled: true
   # Hex color for the glowing inset border (default cobalt blue)
   border_color: "#1D6BF3"
   # Glow edge thickness in pixels (4 to 32)

@@ -81,12 +81,43 @@ func New(cfg config.PolicyConfig) (*Engine, error) {
 
 	if cfg.Profile == config.ProfileBalanced {
 		e.balancedDeny = []*regexp.Regexp{
+			// Disk, partition, and boot destruction
 			regexp.MustCompile(`(?i)\bformat\s+[a-z]:`),
 			regexp.MustCompile(`(?i)\bdiskpart\b`),
 			regexp.MustCompile(`(?i)\bbcdedit\b`),
-			regexp.MustCompile(`(?i)\breg\s+delete\s+hklm\\`),
-			regexp.MustCompile(`(?i)\brm\s+-rf\s+/\s*$`),
-			regexp.MustCompile(`(?i)\bremove-item\b.*\b-recurse\b.*\b(c:\\windows|c:\\program files)\b`),
+			regexp.MustCompile(`(?i)\b(clear-disk|initialize-disk|remove-partition|format-volume)\b`),
+			regexp.MustCompile(`(?i)\bcipher\s+/w\b`),
+			regexp.MustCompile(`(?i)\b(mkfs|fdisk|parted)\b`),
+			regexp.MustCompile(`(?i)\bdd\s+if=`),
+
+			// Registry, shadow copies, persistence, and privilege tampering
+			regexp.MustCompile(`(?i)\breg\s+delete\b`),
+			regexp.MustCompile(`(?i)\breg\s+add\b.*\\(run|runonce|services)\b`),
+			regexp.MustCompile(`(?i)\bschtasks\s+/create\b`),
+			regexp.MustCompile(`(?i)\bvssadmin\s+delete\s+shadows\b`),
+			regexp.MustCompile(`(?i)\bwmic\s+shadowcopy\s+delete\b`),
+			regexp.MustCompile(`(?i)\b(takeown|icacls)\b.*(/grant|/setowner)`),
+			regexp.MustCompile(`(?i)\bnet\s+(user|localgroup\s+administrators)\b`),
+
+			// Recursive/mass deletion of critical or broad directories
+			regexp.MustCompile(`(?i)\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)\s+(/(\s|$)|~|\$home|\*)`),
+			regexp.MustCompile(`(?i)\b(rmdir|rd)\s+/[sq]\s+/[sq]\s+[a-z]:\\`),
+			regexp.MustCompile(`(?i)\bdel\s+/[fsq].*\s+[a-z]:\\`),
+			regexp.MustCompile(`(?i)\bremove-item\b.*\b-recurse\b.*\b(c:\\windows|c:\\program files|c:\\users|c:\\\s*$|c:\\\*)`),
+
+			// Remote code execution & obfuscated payloads (prompt-injection defense)
+			regexp.MustCompile(`(?i)\b(iex|invoke-expression)\b`),
+			regexp.MustCompile(`(?i)\b(downloadstring|downloadfile)\b`),
+			regexp.MustCompile(`(?i)\b(curl|wget)\b.*\|\s*(sh|bash|zsh|pwsh|powershell)\b`),
+			regexp.MustCompile(`(?i)\b(powershell|pwsh)(\.exe)?\b.*-(e|ec|enc|encodedcommand)\b`),
+
+			// Disabling OS security controls
+			regexp.MustCompile(`(?i)\b(set-mppreference|add-mppreference)\b`),
+			regexp.MustCompile(`(?i)\bnetsh\s+advfirewall\s+set\b.*\bstate\s+off\b`),
+			regexp.MustCompile(`(?i)\bsc(\.exe)?\s+(stop|delete|config)\s+windefend\b`),
+
+			// System power disruption via shell
+			regexp.MustCompile(`(?i)\b(shutdown|stop-computer|restart-computer|poweroff|reboot)\b`),
 		}
 	}
 
@@ -197,9 +228,11 @@ func (e *Engine) CheckPath(target string, write bool) error {
 	if write && e.cfg.Profile == config.ProfileBalanced {
 		switch runtime.GOOS {
 		case "windows":
-			if winDir := os.Getenv("WINDIR"); winDir != "" {
-				if normWin, err := normalizePath(winDir); err == nil && pathHasPrefix(norm, normWin) {
-					return fmt.Errorf("%w: writes to %s blocked in balanced profile", ErrPathDenied, winDir)
+			for _, envKey := range []string{"WINDIR", "ProgramFiles", "ProgramFiles(x86)"} {
+				if dir := os.Getenv(envKey); dir != "" {
+					if normDir, err := normalizePath(dir); err == nil && pathHasPrefix(norm, normDir) {
+						return fmt.Errorf("%w: writes to %s blocked in balanced profile", ErrPathDenied, dir)
+					}
 				}
 			}
 		case "linux":
@@ -292,7 +325,30 @@ func (e *Engine) RecentAudit(n int) []AuditEvent {
 	return out
 }
 
+var winEnvVarRx = regexp.MustCompile(`%([A-Za-z0-9_()]+)%`)
+
+func expandPathVars(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return p
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			p = filepath.Join(home, p[1:])
+		}
+	}
+	p = winEnvVarRx.ReplaceAllStringFunc(p, func(m string) string {
+		key := m[1 : len(m)-1]
+		if val, ok := os.LookupEnv(key); ok {
+			return val
+		}
+		return m
+	})
+	return os.ExpandEnv(p)
+}
+
 func normalizePath(p string) (string, error) {
+	p = expandPathVars(p)
 	abs, err := filepath.Abs(filepath.Clean(p))
 	if err != nil {
 		return "", err

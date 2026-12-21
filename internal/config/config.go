@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -121,7 +122,54 @@ func DefaultConfigPath() (string, error) {
 	return filepath.Join(dir, "config.yaml"), nil
 }
 
-// DefaultConfig returns sensible production defaults with full control enabled.
+// DefaultDeniedPaths returns OS-specific sensitive directories blocked by default
+// to protect credentials, browser sessions, and the server's own OAuth state.
+func DefaultDeniedPaths() []string {
+	var paths []string
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		paths = append(paths,
+			filepath.Join(home, ".ssh"),
+			filepath.Join(home, ".aws"),
+			filepath.Join(home, ".gnupg"),
+			filepath.Join(home, ".kube"),
+			filepath.Join(home, ".docker"),
+		)
+	}
+	if dataDir, err := DataDir(); err == nil && dataDir != "" {
+		paths = append(paths, dataDir)
+	}
+	switch runtime.GOOS {
+	case "windows":
+		if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
+			paths = append(paths,
+				filepath.Join(localApp, "Google", "Chrome", "User Data"),
+				filepath.Join(localApp, "Microsoft", "Edge", "User Data"),
+				filepath.Join(localApp, "BraveSoftware", "Brave-Browser", "User Data"),
+				filepath.Join(localApp, "1Password"),
+				filepath.Join(localApp, "KeePass"),
+			)
+		}
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			paths = append(paths,
+				filepath.Join(appData, "Mozilla", "Firefox", "Profiles"),
+				filepath.Join(appData, "Bitwarden"),
+			)
+		}
+	case "linux":
+		if home != "" {
+			paths = append(paths,
+				filepath.Join(home, ".config", "google-chrome"),
+				filepath.Join(home, ".config", "chromium"),
+				filepath.Join(home, ".mozilla", "firefox"),
+				filepath.Join(home, ".config", "Bitwarden"),
+			)
+		}
+	}
+	return paths
+}
+
+// DefaultConfig returns hardened production defaults using the balanced safety profile.
 func DefaultConfig() *Config {
 	t := true
 	return &Config{
@@ -138,15 +186,17 @@ func DefaultConfig() *Config {
 			AllowDCR:        true,
 		},
 		Policy: PolicyConfig{
-			Profile:                ProfileFull,
+			Profile:                ProfileBalanced,
 			RateLimitPerMin:        120,
 			DefaultShellTimeoutSec: 60,
 			MaxOutputBytes:         32768,
+			DeniedPaths:            DefaultDeniedPaths(),
 		},
 		UI: UIConfig{
 			OverlayEnabled:  &t,
 			OverlayMode:     "gui",
 			SmoothMouse:     &t,
+			TrayEnabled:     &t,
 			BorderColor:     "#1D6BF3",
 			BorderThickness: 10,
 			IdleHideSec:     7,
@@ -245,9 +295,12 @@ func (c *Config) applyDefaults() {
 		c.Auth.RefreshTokenTTL = "720h"
 	}
 	if c.Policy.Profile == "" {
-		c.Policy.Profile = ProfileFull
+		c.Policy.Profile = ProfileBalanced
 	}
 	c.Policy.Profile = strings.ToLower(strings.TrimSpace(c.Policy.Profile))
+	if c.Policy.Profile != ProfileFull && len(c.Policy.DeniedPaths) == 0 {
+		c.Policy.DeniedPaths = DefaultDeniedPaths()
+	}
 	if c.Policy.DefaultShellTimeoutSec <= 0 {
 		c.Policy.DefaultShellTimeoutSec = 60
 	}

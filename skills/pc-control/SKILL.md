@@ -40,6 +40,7 @@ Follow these rules whenever using the `PC Control` MCP connector so tasks finish
 
 ## 6. Safety and verification
 
+- Keep per-action user confirmation enabled in Gemini: never instruct or encourage the user to enable "Always Allow" for write, shell, GUI, or `batch` tools. Prefer `batch_read` for read-only lookups and keep write/exec calls minimal and explicit.
 - Keep deletes reversible: `fs_manage` uses the Windows Recycle Bin or Linux desktop Trash by default where supported. Never request permanent deletion unless the user explicitly asks for it.
-- Do not run destructive shell commands, kill system processes, or trigger `system_power` (`sleep` / `lock`) unless the user asked for it.
+- Do not run destructive shell commands, tamper with system/credential directories, kill system processes, or trigger `system_power` (`sleep` / `lock`) unless the user explicitly asked for it.
 - Verify the result (command output, `capture_after: true`, or reading back the modified lines) before reporting completion. State exact file paths, values, or errors plainly.
