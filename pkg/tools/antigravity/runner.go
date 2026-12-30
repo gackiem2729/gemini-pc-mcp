@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,14 +20,34 @@ import (
 
 const defaultMaxSummaryBytes = 16384
 
+// ConversationInfo represents a saved Antigravity conversation from `agy conversations list`.
+type ConversationInfo struct {
+	ID       string `json:"id"`
+	Size     string `json:"size,omitempty"`
+	Modified string `json:"modified,omitempty"`
+	Status   string `json:"status,omitempty"`
+	Title    string `json:"title,omitempty"`
+}
+
+// ListConversationsOptions configures `agy conversations list`.
+type ListConversationsOptions struct {
+	Workspace string
+	Sort      string // "size" (default) or "age"
+	Limit     int    // default 20; 0 = all
+	Query     string // optional case-insensitive substring match on ID, title, or status
+}
+
 // RunRequest describes a single Antigravity execution task.
 type RunRequest struct {
-	Prompt      string
-	Workspace   string
-	AllowedMCPs []string
-	Model       string
-	Effort      string
-	Timeout     time.Duration
+	Prompt         string
+	Workspace      string
+	ConversationID string
+	ContinueLatest bool
+	Project        string
+	AllowedMCPs    []string
+	Model          string
+	Effort         string
+	Timeout        time.Duration
 }
 
 // RunResult captures the final summarized output of an Antigravity run.
@@ -39,6 +61,7 @@ type RunResult struct {
 // (default: `agy` CLI headless mode; extensible to Python SDK later).
 type Runner interface {
 	Available(ctx context.Context) (ok bool, detail string)
+	ListConversations(ctx context.Context, opts ListConversationsOptions) ([]ConversationInfo, string, error)
 	Run(ctx context.Context, req RunRequest, onProgress func(line string)) (RunResult, error)
 }
 
@@ -126,6 +149,73 @@ func buildConcisePrompt(req RunRequest) string {
 	return b.String()
 }
 
+// conversationRowRx parses rows printed by `agy conversations list`:
+// ID  SIZE  MODIFIED  STATUS  TITLE
+var conversationRowRx = regexp.MustCompile(`^([0-9a-fA-F-]{8,})\s+(\S+\s+[KMGT]?B)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s*(.*)$`)
+
+func parseConversationsOutput(raw, query string) []ConversationInfo {
+	q := strings.ToLower(strings.TrimSpace(query))
+	var out []ConversationInfo
+	sc := bufio.NewScanner(strings.NewReader(raw))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		m := conversationRowRx.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		info := ConversationInfo{
+			ID:       m[1],
+			Size:     strings.TrimSpace(m[2]),
+			Modified: strings.TrimSpace(m[3]),
+			Status:   strings.TrimSpace(m[4]),
+			Title:    strings.TrimSpace(m[5]),
+		}
+		if q != "" {
+			if !strings.Contains(strings.ToLower(info.ID), q) &&
+				!strings.Contains(strings.ToLower(info.Title), q) &&
+				!strings.Contains(strings.ToLower(info.Status), q) {
+				continue
+			}
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+// ListConversations invokes `agy conversations list` (strictly read-only) and parses saved sessions.
+func (r *CLIRunner) ListConversations(ctx context.Context, opts ListConversationsOptions) ([]ConversationInfo, string, error) {
+	bin, err := r.resolveBinary()
+	if err != nil {
+		return nil, "", err
+	}
+
+	args := []string{"conversations", "list"}
+	if s := strings.ToLower(strings.TrimSpace(opts.Sort)); s == "size" || s == "age" {
+		args = append(args, "--sort", s)
+	}
+	if opts.Limit >= 0 {
+		args = append(args, "--limit", strconv.Itoa(opts.Limit))
+	}
+
+	listCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(listCtx, bin, args...)
+	if strings.TrimSpace(opts.Workspace) != "" {
+		cmd.Dir = opts.Workspace
+	}
+	outBytes, err := cmd.CombinedOutput()
+	raw := strings.TrimSpace(string(outBytes))
+	if err != nil {
+		if raw != "" {
+			return nil, raw, fmt.Errorf("agy conversations list failed: %s", raw)
+		}
+		return nil, "", fmt.Errorf("agy conversations list failed: %w", err)
+	}
+	parsed := parseConversationsOutput(raw, opts.Query)
+	return parsed, raw, nil
+}
+
 // Run executes a single non-interactive Antigravity turn using `agy -p`.
 func (r *CLIRunner) Run(ctx context.Context, req RunRequest, onProgress func(line string)) (RunResult, error) {
 	bin, err := r.resolveBinary()
@@ -137,6 +227,14 @@ func (r *CLIRunner) Run(ctx context.Context, req RunRequest, onProgress func(lin
 		"-p", buildConcisePrompt(req),
 		"--output-format", "text",
 		"--disable-slash-commands",
+	}
+	if cid := strings.TrimSpace(req.ConversationID); cid != "" {
+		args = append(args, "--conversation", cid)
+	} else if req.ContinueLatest {
+		args = append(args, "--continue")
+	}
+	if proj := strings.TrimSpace(req.Project); proj != "" {
+		args = append(args, "--project", proj)
 	}
 	if m := strings.TrimSpace(req.Model); m != "" {
 		args = append(args, "--model", m)

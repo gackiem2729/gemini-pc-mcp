@@ -37,6 +37,7 @@ func Register(srv *mcp.Server, deps tools.Dependencies, cfg config.AntigravityCo
 	}
 
 	registerListCapabilities(srv, deps, cfg, runner, mgr)
+	registerListConversations(srv, deps, cfg, runner)
 	registerRunTask(srv, deps, cfg, mgr)
 	registerTaskStatus(srv, deps, mgr)
 	registerCancelTask(srv, deps, mgr)
@@ -87,21 +88,94 @@ func registerListCapabilities(srv *mcp.Server, deps tools.Dependencies, cfg conf
 	})
 }
 
+type listConversationsInput struct {
+	Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace directory to scope conversation listing"`
+	Sort      string `json:"sort,omitempty" jsonschema:"Sort order: 'size' (default) or 'age'"`
+	Limit     *int   `json:"limit,omitempty" jsonschema:"Maximum number of conversations to return (default 20; 0 = all)"`
+	Query     string `json:"query,omitempty" jsonschema:"Optional case-insensitive substring filter on conversation ID, title, or status"`
+}
+
+type listConversationsOutput struct {
+	Count         int                `json:"count"`
+	Conversations []ConversationInfo `json:"conversations"`
+	RawOutput     string             `json:"raw_output,omitempty"`
+}
+
+func registerListConversations(srv *mcp.Server, deps tools.Dependencies, cfg config.AntigravityConfig, runner Runner) {
+	tools.Register(srv, deps, &mcp.Tool{
+		Name:        "agy_list_conversations",
+		Title:       "List Antigravity Conversations",
+		Description: "List saved Antigravity conversations (ID, title, status, modified time, size) so Gemini Spark can pick an exact conversation_id to resume via agy_run_task. Strictly read-only.",
+		Annotations: &mcp.ToolAnnotations{
+			Title:         "List Antigravity Conversations",
+			ReadOnlyHint:  true,
+			OpenWorldHint: tools.BoolPtr(false),
+		},
+	}, func(ctx context.Context, in listConversationsInput) (listConversationsOutput, error) {
+		workspace := strings.TrimSpace(in.Workspace)
+		if workspace == "" {
+			workspace = strings.TrimSpace(cfg.DefaultWorkspace)
+		}
+		if workspace != "" {
+			if err := deps.Policy.CheckPath(workspace, false); err != nil {
+				return listConversationsOutput{}, fmt.Errorf("workspace denied by policy: %w", err)
+			}
+			if err := checkAllowedWorkspace(workspace, cfg.AllowedWorkspaces); err != nil {
+				return listConversationsOutput{}, err
+			}
+		}
+
+		sortBy := strings.ToLower(strings.TrimSpace(in.Sort))
+		if sortBy != "" && sortBy != "size" && sortBy != "age" {
+			return listConversationsOutput{}, fmt.Errorf("invalid sort %q: must be 'size' or 'age'", in.Sort)
+		}
+
+		limit := 20
+		if in.Limit != nil {
+			if *in.Limit < 0 {
+				return listConversationsOutput{}, errors.New("limit must be >= 0")
+			}
+			limit = *in.Limit
+		}
+
+		convs, raw, err := runner.ListConversations(ctx, ListConversationsOptions{
+			Workspace: workspace,
+			Sort:      sortBy,
+			Limit:     limit,
+			Query:     in.Query,
+		})
+		if err != nil {
+			return listConversationsOutput{}, err
+		}
+		out := listConversationsOutput{
+			Count:         len(convs),
+			Conversations: convs,
+		}
+		if len(convs) == 0 && raw != "" {
+			out.RawOutput = raw
+		}
+		return out, nil
+	})
+}
+
 type runTaskInput struct {
-	Prompt     string   `json:"prompt" jsonschema:"Clear, self-contained task brief for Antigravity to execute using local MCP servers or workspace tools"`
-	Workspace  string   `json:"workspace,omitempty" jsonschema:"Optional workspace directory path (defaults to antigravity.default_workspace or current dir)"`
-	MCPs       []string `json:"mcps,omitempty" jsonschema:"Optional subset of allowed local MCP servers to scope this task to"`
-	Model      string   `json:"model,omitempty" jsonschema:"Optional model override passed to Antigravity (e.g. flash for routine queries, pro for complex tasks)"`
-	Effort     string   `json:"effort,omitempty" jsonschema:"Optional reasoning effort: low, medium, or high"`
-	WaitSec    int      `json:"wait_sec,omitempty" jsonschema:"Seconds to wait synchronously before returning an async job_id (default 25, max 45; set 0 for immediate async)"`
-	TimeoutSec int      `json:"timeout_sec,omitempty" jsonschema:"Maximum execution timeout in seconds (default 300, max 1200)"`
+	Prompt         string   `json:"prompt" jsonschema:"Clear, self-contained task brief for Antigravity to execute using local MCP servers or workspace tools"`
+	Workspace      string   `json:"workspace,omitempty" jsonschema:"Optional workspace directory path (defaults to antigravity.default_workspace or current dir)"`
+	ConversationID string   `json:"conversation_id,omitempty" jsonschema:"Optional exact Antigravity conversation ID (from agy_list_conversations) to resume and continue in-place; omit for a fresh low-token context"`
+	ContinueLatest bool     `json:"continue_latest,omitempty" jsonschema:"Resume the most recent conversation in the target workspace (cannot be combined with conversation_id)"`
+	Project        string   `json:"project,omitempty" jsonschema:"Optional Antigravity project ID or name (--project)"`
+	MCPs           []string `json:"mcps,omitempty" jsonschema:"Optional subset of allowed local MCP servers to scope this task to"`
+	Model          string   `json:"model,omitempty" jsonschema:"Optional model override passed to Antigravity (e.g. flash for routine queries, pro for complex tasks)"`
+	Effort         string   `json:"effort,omitempty" jsonschema:"Optional reasoning effort: low, medium, or high"`
+	WaitSec        int      `json:"wait_sec,omitempty" jsonschema:"Seconds to wait synchronously before returning an async job_id (default 25, max 45; set 0 for immediate async)"`
+	TimeoutSec     int      `json:"timeout_sec,omitempty" jsonschema:"Maximum execution timeout in seconds (default 300, max 1200)"`
 }
 
 func registerRunTask(srv *mcp.Server, deps tools.Dependencies, cfg config.AntigravityConfig, mgr *JobManager) {
 	tools.Register(srv, deps, &mcp.Tool{
 		Name:        "agy_run_task",
 		Title:       "Delegate Task to Antigravity",
-		Description: "Delegate a complex multi-step or local-MCP task (such as Revit/BIM operations or multi-file analysis) to Antigravity on the host PC. Waits up to wait_sec (default 25s) synchronously and returns the final summary immediately if finished; otherwise returns status='running' with a job_id for agy_task_status polling. Do NOT use for trivial single-step lookups (use native fs_*/system_info tools directly).",
+		Description: "Delegate a complex multi-step or local-MCP task (such as Revit/BIM operations or multi-file analysis) to Antigravity on the host PC. Optionally target an existing session via conversation_id (from agy_list_conversations) or continue_latest=true; omit both for a fresh low-token context. Waits up to wait_sec (default 25s) synchronously and returns the final summary immediately if finished; otherwise returns status='running' with a job_id for agy_task_status polling.",
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "Delegate Task to Antigravity",
 			ReadOnlyHint:    false,
@@ -113,6 +187,10 @@ func registerRunTask(srv *mcp.Server, deps tools.Dependencies, cfg config.Antigr
 		prompt := strings.TrimSpace(in.Prompt)
 		if prompt == "" {
 			return JobSnapshot{}, errors.New("prompt is required")
+		}
+		convID := strings.TrimSpace(in.ConversationID)
+		if convID != "" && in.ContinueLatest {
+			return JobSnapshot{}, errors.New("conversation_id and continue_latest cannot both be set")
 		}
 
 		workspace := strings.TrimSpace(in.Workspace)
@@ -165,12 +243,15 @@ func registerRunTask(srv *mcp.Server, deps tools.Dependencies, cfg config.Antigr
 		}
 
 		return mgr.Start(ctx, RunRequest{
-			Prompt:      prompt,
-			Workspace:   workspace,
-			AllowedMCPs: mcps,
-			Model:       model,
-			Effort:      effort,
-			Timeout:     time.Duration(timeoutSec) * time.Second,
+			Prompt:         prompt,
+			Workspace:      workspace,
+			ConversationID: convID,
+			ContinueLatest: in.ContinueLatest,
+			Project:        strings.TrimSpace(in.Project),
+			AllowedMCPs:    mcps,
+			Model:          model,
+			Effort:         effort,
+			Timeout:        time.Duration(timeoutSec) * time.Second,
 		}, time.Duration(waitSec)*time.Second)
 	})
 }

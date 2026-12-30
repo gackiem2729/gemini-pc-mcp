@@ -25,6 +25,8 @@ type JobSnapshot struct {
 	JobID          string   `json:"job_id"`
 	Status         string   `json:"status"`
 	Workspace      string   `json:"workspace,omitempty"`
+	ConversationID string   `json:"conversation_id,omitempty"`
+	Project        string   `json:"project,omitempty"`
 	Model          string   `json:"model,omitempty"`
 	Summary        string   `json:"summary,omitempty"`
 	Truncated      bool     `json:"truncated,omitempty"`
@@ -34,12 +36,14 @@ type JobSnapshot struct {
 }
 
 type managedJob struct {
-	id        string
-	workspace string
-	model     string
-	startedAt time.Time
-	cancel    context.CancelFunc
-	doneCh    chan struct{}
+	id             string
+	workspace      string
+	conversationID string
+	project        string
+	model          string
+	startedAt      time.Time
+	cancel         context.CancelFunc
+	doneCh         chan struct{}
 
 	mu         sync.RWMutex
 	status     string
@@ -79,6 +83,8 @@ func (j *managedJob) snapshot() JobSnapshot {
 		JobID:          j.id,
 		Status:         j.status,
 		Workspace:      j.workspace,
+		ConversationID: j.conversationID,
+		Project:        j.project,
 		Model:          j.model,
 		Summary:        j.summary,
 		Truncated:      j.truncated,
@@ -140,13 +146,15 @@ func (m *JobManager) Start(reqCtx context.Context, req RunRequest, syncWait time
 	jobCtx, cancel := context.WithTimeout(context.Background(), timeout)
 
 	job := &managedJob{
-		id:        jobID,
-		workspace: req.Workspace,
-		model:     req.Model,
-		startedAt: time.Now(),
-		cancel:    cancel,
-		doneCh:    make(chan struct{}),
-		status:    JobStatusRunning,
+		id:             jobID,
+		workspace:      req.Workspace,
+		conversationID: req.ConversationID,
+		project:        req.Project,
+		model:          req.Model,
+		startedAt:      time.Now(),
+		cancel:         cancel,
+		doneCh:         make(chan struct{}),
+		status:         JobStatusRunning,
 	}
 	m.jobs[jobID] = job
 	m.order = append(m.order, jobID)

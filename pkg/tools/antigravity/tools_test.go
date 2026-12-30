@@ -19,11 +19,19 @@ import (
 type mockRunner struct {
 	available bool
 	detail    string
+	listFn    func(ctx context.Context, opts ListConversationsOptions) ([]ConversationInfo, string, error)
 	runFn     func(ctx context.Context, req RunRequest, onProgress func(string)) (RunResult, error)
 }
 
 func (m *mockRunner) Available(_ context.Context) (bool, string) {
 	return m.available, m.detail
+}
+
+func (m *mockRunner) ListConversations(ctx context.Context, opts ListConversationsOptions) ([]ConversationInfo, string, error) {
+	if m.listFn != nil {
+		return m.listFn(ctx, opts)
+	}
+	return nil, "", nil
 }
 
 func (m *mockRunner) Run(ctx context.Context, req RunRequest, onProgress func(string)) (RunResult, error) {
@@ -304,4 +312,91 @@ func TestPolicyGuardsWorkspaceAndMCPs(t *testing.T) {
 		}
 	}
 	_ = errors.New
+}
+
+func TestListConversationsAndTargeting(t *testing.T) {
+	sample := `Saved conversations: 3 (total 117.1 MB)
+
+ID                                    SIZE     MODIFIED          STATUS  TITLE
+3c587aa5-f234-4b1e-9d04-3a1f8c2b9e41  81.3 MB  2026-11-20 14:30  idle    (untitled)
+0f6f107f-c720-4c9a-8e12-7d4b1f9a2c08  21.6 MB  2026-11-20 14:32  idle    Revit structural model
+9b2a4c11-e081-4f3d-a516-2e8c4b7d1a93  14.2 MB  2026-11-27 09:15  active  Fix cache miss`
+
+	all := parseConversationsOutput(sample, "")
+	if len(all) != 3 {
+		t.Fatalf("expected 3 parsed conversations, got %d: %+v", len(all), all)
+	}
+	if all[1].ID != "0f6f107f-c720-4c9a-8e12-7d4b1f9a2c08" || all[1].Title != "Revit structural model" || all[1].Status != "idle" {
+		t.Fatalf("unexpected parsed row: %+v", all[1])
+	}
+	filtered := parseConversationsOutput(sample, "revit")
+	if len(filtered) != 1 || filtered[0].ID != "0f6f107f-c720-4c9a-8e12-7d4b1f9a2c08" {
+		t.Fatalf("unexpected filtered result: %+v", filtered)
+	}
+
+	tmp := t.TempDir()
+	agyCfg := config.DefaultConfig().Antigravity
+	agyCfg.DefaultWorkspace = tmp
+
+	var captured RunRequest
+	runner := &mockRunner{
+		available: true,
+		listFn: func(_ context.Context, opts ListConversationsOptions) ([]ConversationInfo, string, error) {
+			return parseConversationsOutput(sample, opts.Query), sample, nil
+		},
+		runFn: func(_ context.Context, req RunRequest, _ func(string)) (RunResult, error) {
+			captured = req
+			return RunResult{Summary: "resumed ok"}, nil
+		},
+	}
+
+	session, _, _ := setupTestBridge(t, agyCfg, nil, runner)
+	ctx := context.Background()
+
+	listRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "agy_list_conversations",
+		Arguments: map[string]any{
+			"query": "revit",
+		},
+	})
+	if err != nil {
+		t.Fatalf("agy_list_conversations: %v", err)
+	}
+	listed := decodeResult[listConversationsOutput](t, listRes)
+	if listed.Count != 1 || listed.Conversations[0].ID != "0f6f107f-c720-4c9a-8e12-7d4b1f9a2c08" {
+		t.Fatalf("unexpected list result: %+v", listed)
+	}
+
+	// Target exact conversation_id + project.
+	runRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "agy_run_task",
+		Arguments: map[string]any{
+			"prompt":          "Continue checking columns",
+			"conversation_id": "0f6f107f-c720-4c9a-8e12-7d4b1f9a2c08",
+			"project":         "revit-tower",
+		},
+	})
+	if err != nil {
+		t.Fatalf("agy_run_task with conversation_id: %v", err)
+	}
+	snap := decodeResult[JobSnapshot](t, runRes)
+	if snap.ConversationID != "0f6f107f-c720-4c9a-8e12-7d4b1f9a2c08" || snap.Project != "revit-tower" {
+		t.Fatalf("unexpected snapshot metadata: %+v", snap)
+	}
+	if captured.ConversationID != "0f6f107f-c720-4c9a-8e12-7d4b1f9a2c08" || captured.Project != "revit-tower" {
+		t.Fatalf("runner did not receive conversation_id/project: %+v", captured)
+	}
+
+	// Mutual exclusion: conversation_id + continue_latest must fail.
+	badRes, badErr := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "agy_run_task",
+		Arguments: map[string]any{
+			"prompt":          "Invalid combo",
+			"conversation_id": "0f6f107f-c720-4c9a-8e12-7d4b1f9a2c08",
+			"continue_latest": true,
+		},
+	})
+	if badErr == nil && (badRes == nil || !badRes.IsError) {
+		t.Fatalf("expected mutual exclusion error, got res=%+v", badRes)
+	}
 }

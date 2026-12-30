@@ -127,6 +127,8 @@ func activityLabel(tool *mcp.Tool) string {
 		return "Gemini · Adjusting media"
 	case "agy_list_capabilities":
 		return "Gemini · Checking Antigravity MCPs"
+	case "agy_list_conversations":
+		return "Gemini · Listing Antigravity conversations"
 	case "agy_run_task":
 		return "Gemini · Delegating to Antigravity"
 	case "agy_task_status":
