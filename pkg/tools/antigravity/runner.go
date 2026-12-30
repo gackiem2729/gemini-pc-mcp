@@ -93,19 +93,22 @@ func (r *CLIRunner) resolveBinary() (string, error) {
 		return p, nil
 	}
 	var candidates []string
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidates = append(candidates,
-			filepath.Join(home, ".gemini", "antigravity", "bin", "agy.exe"),
-			filepath.Join(home, ".gemini", "antigravity", "bin", "agy"),
-		)
-	}
 	if runtime.GOOS == "windows" {
 		if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
 			candidates = append(candidates,
+				filepath.Join(localApp, "agy", "bin", "agy.exe"),
+				filepath.Join(localApp, "agy", "bin", "agy.cmd"),
 				filepath.Join(localApp, "Programs", "Antigravity", "bin", "agy.exe"),
 				filepath.Join(localApp, "Programs", "Antigravity", "bin", "agy.cmd"),
 			)
 		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, ".local", "bin", "agy"),
+			filepath.Join(home, ".gemini", "antigravity", "bin", "agy.exe"),
+			filepath.Join(home, ".gemini", "antigravity", "bin", "agy"),
+		)
 	}
 	for _, c := range candidates {
 		if _, err := os.Stat(c); err == nil {
