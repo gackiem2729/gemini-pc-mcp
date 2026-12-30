@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -219,6 +220,44 @@ func (r *CLIRunner) ListConversations(ctx context.Context, opts ListConversation
 	return parsed, raw, nil
 }
 
+func buildScopedSettingsFile(allowedMCPs []string) (string, func(), error) {
+	var allowRules []string
+	for _, m := range allowedMCPs {
+		name := strings.TrimSpace(m)
+		if name == "" || strings.ContainsAny(name, "/*()") {
+			continue
+		}
+		allowRules = append(allowRules, fmt.Sprintf("mcp(%s/*)", name))
+	}
+	if len(allowRules) == 0 {
+		return "", func() {}, nil
+	}
+	payload := map[string]any{
+		"permissions": map[string]any{
+			"allow": allowRules,
+		},
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", func() {}, err
+	}
+	f, err := os.CreateTemp("", "gemini-pc-mcp-agy-settings-*.json")
+	if err != nil {
+		return "", func() {}, err
+	}
+	path := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", func() {}, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", func() {}, err
+	}
+	return path, func() { _ = os.Remove(path) }, nil
+}
+
 // Run executes a single non-interactive Antigravity turn using `agy -p`.
 func (r *CLIRunner) Run(ctx context.Context, req RunRequest, onProgress func(line string)) (RunResult, error) {
 	bin, err := r.resolveBinary()
@@ -230,6 +269,14 @@ func (r *CLIRunner) Run(ctx context.Context, req RunRequest, onProgress func(lin
 		"-p", buildConcisePrompt(req),
 		"--output-format", "text",
 		"--disable-slash-commands",
+	}
+	settingsPath, cleanupSettings, err := buildScopedSettingsFile(req.AllowedMCPs)
+	if err != nil {
+		return RunResult{}, fmt.Errorf("create scoped agy settings: %w", err)
+	}
+	defer cleanupSettings()
+	if settingsPath != "" {
+		args = append(args, "--settings", settingsPath)
 	}
 	if cid := strings.TrimSpace(req.ConversationID); cid != "" {
 		args = append(args, "--conversation", cid)

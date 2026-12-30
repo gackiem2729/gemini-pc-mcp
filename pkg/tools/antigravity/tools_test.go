@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -398,5 +399,39 @@ ID                                    SIZE     MODIFIED          STATUS  TITLE
 	})
 	if badErr == nil && (badRes == nil || !badRes.IsError) {
 		t.Fatalf("expected mutual exclusion error, got res=%+v", badRes)
+	}
+}
+
+func TestBuildScopedSettingsFile(t *testing.T) {
+	path, cleanup, err := buildScopedSettingsFile([]string{"deepbim-revit", "bad/*/name", "deepbim-revit-2026"})
+	if err != nil {
+		t.Fatalf("buildScopedSettingsFile: %v", err)
+	}
+	if path == "" {
+		t.Fatal("expected non-empty temp settings path")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		cleanup()
+		t.Fatalf("read settings file: %v", err)
+	}
+	var parsed struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		cleanup()
+		t.Fatalf("unmarshal settings: %v", err)
+	}
+	if len(parsed.Permissions.Allow) != 2 ||
+		parsed.Permissions.Allow[0] != "mcp(deepbim-revit/*)" ||
+		parsed.Permissions.Allow[1] != "mcp(deepbim-revit-2026/*)" {
+		cleanup()
+		t.Fatalf("unexpected allow rules: %+v", parsed.Permissions.Allow)
+	}
+	cleanup()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected temp settings file to be removed, stat err=%v", err)
 	}
 }
