@@ -44,6 +44,11 @@ func (m *mockRunner) Run(ctx context.Context, req RunRequest, onProgress func(st
 
 func setupTestBridge(t *testing.T, agyCfg config.AntigravityConfig, polMutate func(*config.PolicyConfig), runner Runner) (*mcp.ClientSession, *policy.Engine, *JobManager) {
 	t.Helper()
+	return setupTestBridgeDirs(t, agyCfg, polMutate, runner, t.TempDir(), t.TempDir())
+}
+
+func setupTestBridgeDirs(t *testing.T, agyCfg config.AntigravityConfig, polMutate func(*config.PolicyConfig), runner Runner, cliDir, appDir string) (*mcp.ClientSession, *policy.Engine, *JobManager) {
+	t.Helper()
 	cfg := config.DefaultConfig()
 	cfg.Policy.AuditLogPath = ""
 	if polMutate != nil {
@@ -61,7 +66,7 @@ func setupTestBridge(t *testing.T, agyCfg config.AntigravityConfig, polMutate fu
 		Transport: "http",
 		Registry:  tools.NewRegistry(),
 	}
-	mgr := Register(srv, deps, agyCfg, runner)
+	mgr := registerWithDirs(srv, deps, agyCfg, runner, cliDir, appDir)
 	t.Cleanup(func() {
 		if mgr != nil {
 			mgr.CancelAll()
@@ -433,5 +438,156 @@ func TestBuildScopedSettingsFile(t *testing.T) {
 	cleanup()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("expected temp settings file to be removed, stat err=%v", err)
+	}
+}
+
+func TestUnifiedAppAndCLIListingAndContextExtraction(t *testing.T) {
+	cliDir := t.TempDir()
+	appDir := t.TempDir()
+
+	// Seed a Desktop App conversation with UTF-8 title, transcript, and artifact.
+	appID := "2f24e2fc-74e2-48e2-8bb2-4cc5db0c567f"
+	appLogDir := filepath.Join(appDir, "brain", appID, ".system_generated", "logs")
+	if err := os.MkdirAll(appLogDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(appDir, "annotations"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(appDir, "annotations", appID+".pbtxt"),
+		[]byte(`title:"Kết Nối MCP Revit Addin ver 2026" last_user_view_time:{seconds:1797488688}`),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(appDir, "brain", appID, "plan.md"),
+		[]byte("# Revit Plan\nStep 1: Connect plugin.\nStep 2: Export BoQ."),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	transcript := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-20T01:00:00Z","content":"<USER_REQUEST>\nConnect Revit 2026 MCP\n</USER_REQUEST>\n<ADDITIONAL_METADATA>noise</ADDITIONAL_METADATA>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-20T01:00:05Z","thinking":"secret internal thoughts","tool_calls":[{"name":"run_command"}]}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","created_at":"2026-12-20T01:00:06Z","content":"huge raw stdout noise 123456"}`,
+		`{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-20T01:00:10Z","content":"Connected to Revit 2026 successfully."}`,
+		`{"step_index":4,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-20T01:05:00Z","content":"<USER_REQUEST>\nCheck active view\n</USER_REQUEST>"}`,
+		`{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-20T01:05:08Z","content":"Active view is Level 1 Floor Plan."}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(appLogDir, "transcript.jsonl"), []byte(transcript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed one CLI conversation returned by mock runner.
+	cliID := "027074b5-5537-422b-8690-257c8dc69f40"
+	sampleCLI := "ID                                    SIZE      MODIFIED          STATUS  TITLE\n" +
+		cliID + "  544.0 KB  2026-12-30 13:55  idle    CLI Revit check"
+
+	agyCfg := config.DefaultConfig().Antigravity
+	agyCfg.DefaultWorkspace = t.TempDir()
+	runner := &mockRunner{
+		available: true,
+		listFn: func(_ context.Context, _ ListConversationsOptions) ([]ConversationInfo, string, error) {
+			return parseConversationsOutput(sampleCLI, ""), sampleCLI, nil
+		},
+	}
+
+	session, _, _ := setupTestBridgeDirs(t, agyCfg, nil, runner, cliDir, appDir)
+	ctx := context.Background()
+
+	// 1. Unified listing returns both cli and app.
+	listRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "agy_list_conversations",
+		Arguments: map[string]any{"source": "all"},
+	})
+	if err != nil {
+		t.Fatalf("agy_list_conversations: %v", err)
+	}
+	listed := decodeResult[listConversationsOutput](t, listRes)
+	if listed.Count != 2 {
+		t.Fatalf("expected 2 merged conversations, got %+v", listed)
+	}
+
+	// 2. Source=app returns only Desktop App conversation with UTF-8 title and artifact.
+	appRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "agy_list_conversations",
+		Arguments: map[string]any{"source": "app"},
+	})
+	if err != nil {
+		t.Fatalf("agy_list_conversations source=app: %v", err)
+	}
+	appListed := decodeResult[listConversationsOutput](t, appRes)
+	if appListed.Count != 1 || appListed.Conversations[0].Title != "Kết Nối MCP Revit Addin ver 2026" {
+		t.Fatalf("unexpected app listing: %+v", appListed)
+	}
+	if len(appListed.Conversations[0].Artifacts) != 1 || appListed.Conversations[0].Artifacts[0] != "plan.md" {
+		t.Fatalf("expected artifact plan.md, got %+v", appListed.Conversations[0].Artifacts)
+	}
+
+	// 3. Context extraction keeps first request + last 2 turns, strips noise, includes artifact.
+	ctxRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "agy_get_conversation_context",
+		Arguments: map[string]any{
+			"conversation_id":   appID,
+			"max_turns":         2,
+			"include_artifacts": true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("agy_get_conversation_context: %v", err)
+	}
+	pack := decodeResult[ConversationContext](t, ctxRes)
+	if pack.Source != ConversationSourceApp || pack.TotalTurns != 4 || pack.ReturnedTurns != 2 {
+		t.Fatalf("unexpected context metadata: %+v", pack)
+	}
+	if pack.FirstRequest != "Connect Revit 2026 MCP" {
+		t.Fatalf("unexpected first_request: %q", pack.FirstRequest)
+	}
+	if len(pack.RecentTurns) != 2 || pack.RecentTurns[0].Text != "Check active view" || pack.RecentTurns[1].Text != "Active view is Level 1 Floor Plan." {
+		t.Fatalf("unexpected recent_turns: %+v", pack.RecentTurns)
+	}
+	if !strings.Contains(pack.ArtifactContent["plan.md"], "Export BoQ") {
+		t.Fatalf("expected plan.md excerpt, got %+v", pack.ArtifactContent)
+	}
+	// Ensure raw tool output / thinking / wrapper tags were stripped.
+	encoded, _ := json.Marshal(pack)
+	for _, forbidden := range []string{"huge raw stdout noise", "secret internal thoughts", "ADDITIONAL_METADATA"} {
+		if strings.Contains(string(encoded), forbidden) {
+			t.Fatalf("context pack leaked %q: %s", forbidden, string(encoded))
+		}
+	}
+
+	// 4. Specific artifact read works.
+	artRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "agy_get_conversation_context",
+		Arguments: map[string]any{
+			"conversation_id": appID,
+			"artifact_name":   "plan.md",
+		},
+	})
+	if err != nil {
+		t.Fatalf("agy_get_conversation_context artifact: %v", err)
+	}
+	artPack := decodeResult[ConversationContext](t, artRes)
+	if !strings.Contains(artPack.ArtifactContent["plan.md"], "Step 1: Connect plugin.") {
+		t.Fatalf("unexpected artifact content: %+v", artPack.ArtifactContent)
+	}
+
+	// 5. Path traversal rejected for both conversation_id and artifact_name.
+	badIDRes, badIDErr := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "agy_get_conversation_context",
+		Arguments: map[string]any{"conversation_id": "../secret"},
+	})
+	if badIDErr == nil && (badIDRes == nil || !badIDRes.IsError) {
+		t.Fatalf("expected traversal conversation_id rejection, got %+v", badIDRes)
+	}
+	badArtRes, badArtErr := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "agy_get_conversation_context",
+		Arguments: map[string]any{"conversation_id": appID, "artifact_name": "../secret.md"},
+	})
+	if badArtErr == nil && (badArtRes == nil || !badArtRes.IsError) {
+		t.Fatalf("expected traversal artifact_name rejection, got %+v", badArtRes)
 	}
 }

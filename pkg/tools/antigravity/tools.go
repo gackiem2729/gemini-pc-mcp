@@ -16,10 +16,16 @@ import (
 	"github.com/Waddah0-0/gemini-pc-mcp/pkg/tools"
 )
 
-// Register adds the Antigravity bridge tool pack (agy_list_capabilities, agy_run_task,
+// Register adds the Antigravity bridge tool pack (agy_list_capabilities,
+// agy_list_conversations, agy_get_conversation_context, agy_run_task,
 // agy_task_status, agy_cancel_task) and connects it to the policy kill-switch.
 // If runner is nil, a default CLIRunner is constructed from cfg.
 func Register(srv *mcp.Server, deps tools.Dependencies, cfg config.AntigravityConfig, runner Runner) *JobManager {
+	cliDir, appDir := defaultAntigravityDirs()
+	return registerWithDirs(srv, deps, cfg, runner, cliDir, appDir)
+}
+
+func registerWithDirs(srv *mcp.Server, deps tools.Dependencies, cfg config.AntigravityConfig, runner Runner, cliDir, appDir string) *JobManager {
 	if !cfg.EnabledActive() {
 		return nil
 	}
@@ -37,7 +43,8 @@ func Register(srv *mcp.Server, deps tools.Dependencies, cfg config.AntigravityCo
 	}
 
 	registerListCapabilities(srv, deps, cfg, runner, mgr)
-	registerListConversations(srv, deps, cfg, runner)
+	registerListConversations(srv, deps, cfg, runner, cliDir, appDir)
+	registerGetConversationContext(srv, deps, cliDir, appDir)
 	registerRunTask(srv, deps, cfg, mgr)
 	registerTaskStatus(srv, deps, mgr)
 	registerCancelTask(srv, deps, mgr)
@@ -89,23 +96,24 @@ func registerListCapabilities(srv *mcp.Server, deps tools.Dependencies, cfg conf
 }
 
 type listConversationsInput struct {
-	Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace directory to scope conversation listing"`
-	Sort      string `json:"sort,omitempty" jsonschema:"Sort order: 'size' (default) or 'age'"`
+	Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace directory to scope CLI conversation listing"`
+	Source    string `json:"source,omitempty" jsonschema:"Store to list: 'all' (default, CLI + Desktop App), 'cli', or 'app'"`
+	Sort      string `json:"sort,omitempty" jsonschema:"Sort order: 'recent' (default, newest first), 'size', or 'age'"`
 	Limit     *int   `json:"limit,omitempty" jsonschema:"Maximum number of conversations to return (default 20; 0 = all)"`
-	Query     string `json:"query,omitempty" jsonschema:"Optional case-insensitive substring filter on conversation ID, title, or status"`
+	Query     string `json:"query,omitempty" jsonschema:"Optional case-insensitive substring filter on conversation ID, title, status, source, or artifact name"`
 }
 
 type listConversationsOutput struct {
 	Count         int                `json:"count"`
 	Conversations []ConversationInfo `json:"conversations"`
-	RawOutput     string             `json:"raw_output,omitempty"`
+	Note          string             `json:"note,omitempty"`
 }
 
-func registerListConversations(srv *mcp.Server, deps tools.Dependencies, cfg config.AntigravityConfig, runner Runner) {
+func registerListConversations(srv *mcp.Server, deps tools.Dependencies, cfg config.AntigravityConfig, runner Runner, cliDir, appDir string) {
 	tools.Register(srv, deps, &mcp.Tool{
 		Name:        "agy_list_conversations",
 		Title:       "List Antigravity Conversations",
-		Description: "List saved Antigravity conversations (ID, title, status, modified time, size) so Gemini Spark can pick an exact conversation_id to resume via agy_run_task. Strictly read-only.",
+		Description: "List saved Antigravity conversations across both Antigravity CLI (source='cli') and Antigravity Desktop App (source='app'), including ID, title, modified time, size, and markdown artifacts. Use agy_get_conversation_context to load a compact summary of any conversation into Gemini Spark. Strictly read-only.",
 		Annotations: &mcp.ToolAnnotations{
 			Title:         "List Antigravity Conversations",
 			ReadOnlyHint:  true,
@@ -125,9 +133,17 @@ func registerListConversations(srv *mcp.Server, deps tools.Dependencies, cfg con
 			}
 		}
 
+		src := strings.ToLower(strings.TrimSpace(in.Source))
+		if src == "" {
+			src = "all"
+		}
+		if src != "all" && src != ConversationSourceCLI && src != ConversationSourceApp {
+			return listConversationsOutput{}, fmt.Errorf("invalid source %q: must be 'all', 'cli', or 'app'", in.Source)
+		}
+
 		sortBy := strings.ToLower(strings.TrimSpace(in.Sort))
-		if sortBy != "" && sortBy != "size" && sortBy != "age" {
-			return listConversationsOutput{}, fmt.Errorf("invalid sort %q: must be 'size' or 'age'", in.Sort)
+		if sortBy != "" && sortBy != "recent" && sortBy != "size" && sortBy != "age" {
+			return listConversationsOutput{}, fmt.Errorf("invalid sort %q: must be 'recent', 'size', or 'age'", in.Sort)
 		}
 
 		limit := 20
@@ -138,23 +154,92 @@ func registerListConversations(srv *mcp.Server, deps tools.Dependencies, cfg con
 			limit = *in.Limit
 		}
 
-		convs, raw, err := runner.ListConversations(ctx, ListConversationsOptions{
-			Workspace: workspace,
-			Sort:      sortBy,
-			Limit:     limit,
-			Query:     in.Query,
-		})
-		if err != nil {
-			return listConversationsOutput{}, err
+		var cliList, appList []ConversationInfo
+		var cliErr error
+		if src == "all" || src == ConversationSourceCLI {
+			cliSort := sortBy
+			if cliSort == "recent" {
+				cliSort = ""
+			}
+			// Pull all CLI rows before merging/filtering so limit applies to the unified result.
+			convs, _, err := runner.ListConversations(ctx, ListConversationsOptions{
+				Workspace: workspace,
+				Sort:      cliSort,
+				Limit:     0,
+			})
+			if err != nil {
+				cliErr = err
+			} else {
+				cliList = convs
+			}
+			// Enrich CLI list with local brain artifacts if present (or fallback if CLI call failed).
+			localCLI := listLocalConversations(ConversationSourceCLI, cliDir)
+			if len(cliList) == 0 && len(localCLI) > 0 {
+				cliList = localCLI
+			} else if len(localCLI) > 0 {
+				artMap := make(map[string][]string, len(localCLI))
+				for _, lc := range localCLI {
+					artMap[lc.ID] = lc.Artifacts
+				}
+				for i := range cliList {
+					if len(cliList[i].Artifacts) == 0 {
+						cliList[i].Artifacts = artMap[cliList[i].ID]
+					}
+				}
+			}
 		}
+		if src == "all" || src == ConversationSourceApp {
+			appList = listLocalConversations(ConversationSourceApp, appDir)
+		}
+
+		if src == ConversationSourceCLI && cliErr != nil && len(cliList) == 0 {
+			return listConversationsOutput{}, cliErr
+		}
+
+		merged := mergeConversations(cliList, appList, src, in.Query, sortBy, limit)
 		out := listConversationsOutput{
-			Count:         len(convs),
-			Conversations: convs,
+			Count:         len(merged),
+			Conversations: merged,
 		}
-		if len(convs) == 0 && raw != "" {
-			out.RawOutput = raw
+		if cliErr != nil && src == "all" {
+			out.Note = fmt.Sprintf("CLI listing unavailable (%v); showing local Desktop App conversations.", cliErr)
 		}
 		return out, nil
+	})
+}
+
+type getConversationContextInput struct {
+	ConversationID   string `json:"conversation_id" jsonschema:"Exact Antigravity conversation ID (from agy_list_conversations)"`
+	Source           string `json:"source,omitempty" jsonschema:"Optional store hint: 'all' (default), 'cli', or 'app'"`
+	MaxTurns         int    `json:"max_turns,omitempty" jsonschema:"Maximum recent user/assistant messages to include (default 12, max 40)"`
+	MaxChars         int    `json:"max_chars,omitempty" jsonschema:"Total character budget to protect token usage (default 12000, max 32000)"`
+	IncludeArtifacts *bool  `json:"include_artifacts,omitempty" jsonschema:"Include compact excerpts of markdown artifacts in the conversation (default true)"`
+	ArtifactName     string `json:"artifact_name,omitempty" jsonschema:"Optional single .md artifact filename (from agy_list_conversations) to read in full within max_chars"`
+}
+
+func registerGetConversationContext(srv *mcp.Server, deps tools.Dependencies, cliDir, appDir string) {
+	tools.Register(srv, deps, &mcp.Tool{
+		Name:        "agy_get_conversation_context",
+		Title:       "Read Compact Antigravity Conversation Context",
+		Description: "Load a token-efficient context pack from a saved Antigravity CLI or Desktop App conversation: original first request, last N user/assistant messages (strips thinking, tool calls, and raw tool outputs), plus markdown artifact list/excerpts. Use this instead of reading raw transcript.jsonl files. Strictly read-only.",
+		Annotations: &mcp.ToolAnnotations{
+			Title:         "Read Compact Antigravity Conversation Context",
+			ReadOnlyHint:  true,
+			OpenWorldHint: tools.BoolPtr(false),
+		},
+	}, func(_ context.Context, in getConversationContextInput) (ConversationContext, error) {
+		includeArts := true
+		if in.IncludeArtifacts != nil {
+			includeArts = *in.IncludeArtifacts
+		}
+		return readConversationContext(ContextOptions{
+			ConversationID:   in.ConversationID,
+			Source:           in.Source,
+			MaxTurns:         in.MaxTurns,
+			MaxChars:         in.MaxChars,
+			IncludeArtifacts: includeArts,
+			ArtifactName:     in.ArtifactName,
+		}, cliDir, appDir)
 	})
 }
 

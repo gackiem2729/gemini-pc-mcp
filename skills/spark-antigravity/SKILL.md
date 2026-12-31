@@ -20,13 +20,19 @@ Use this workflow whenever the user discusses, plans, or requests tasks on their
   2. Delegate the complete task via `agy_run_task`, passing `mcps` scoped to only the needed server(s) (e.g. `["deepbim-revit-2026"]`).
   3. Choose the right effort/model tier: use `effort: "low"` or `"medium"` for routine queries and `"high"` only for complex planning/debugging.
 
-## 3. Targeting Specific Conversations (Fresh vs. Resume)
+## 3. Reading Context & Targeting Specific Conversations
 
-- **Default (fresh conversation):** Omit `conversation_id` and `continue_latest` for independent tasks — starts a clean context and minimizes Antigravity token usage.
-- **Resume a specific conversation:** When the user asks to continue an existing Antigravity thread:
-  1. Call `agy_list_conversations` (optionally with `query` or `workspace`) to find the exact `id` and `title`.
-  2. Pass `conversation_id: "<id>"` (and optional `project`) to `agy_run_task`.
-  3. Only use `continue_latest: true` when the user explicitly says to continue the most recent session in that workspace.
+- **Loading prior context into Gemini Spark:**
+  1. Call `agy_list_conversations` (returns both `source: "cli"` and `source: "app"` conversations along with markdown `artifacts`).
+  2. Call `agy_get_conversation_context` with `conversation_id` (default `max_turns: 12`, `max_chars: 12000`, `include_artifacts: true`) to load a token-efficient summary (first request + recent user/assistant messages + artifact excerpts, without raw tool outputs).
+  3. Pass `artifact_name` if you need to read a specific `.md` plan/report artifact in full (within `max_chars`).
+  4. **Never** use `fs_read` on raw `transcript.jsonl` files (they can exceed 1 MB and waste tokens).
+- **Executing tasks with `agy_run_task`:**
+  - **Default (fresh conversation):** Omit `conversation_id` and `continue_latest` for independent tasks — keeps execution context clean and minimizes Antigravity quota usage.
+  - **Resume a `source: "cli"` conversation:** Pass `conversation_id: "<id>"` (and optional `project`) to `agy_run_task`.
+  - **Desktop App (`source: "app"`) conversations:** `agy_get_conversation_context` reads them directly, but headless `agy` CLI can only resume `cli` sessions. Either pass a concise fresh task brief containing the relevant context, or ask the user to import the session once in `agy` (`/resume` → `Tab` → **Other** → `Enter` → `y`).
+  - Only use `continue_latest: true` when the user explicitly asks to continue the most recent CLI session in that workspace.
+  - When calling Revit MCP servers (`deepbim-revit`, `deepbim-revit-2026`), instruct Antigravity to call the MCP tool directly (e.g. `get_current_view_info`) rather than running shell `Get-Process` inside the sandbox.
 
 ## 4. Sync-then-Async & Long-Polling
 

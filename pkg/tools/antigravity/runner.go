@@ -21,21 +21,24 @@ import (
 
 const defaultMaxSummaryBytes = 16384
 
-// ConversationInfo represents a saved Antigravity conversation from `agy conversations list`.
+// ConversationInfo represents a saved Antigravity conversation (from CLI or Desktop App).
 type ConversationInfo struct {
-	ID       string `json:"id"`
-	Size     string `json:"size,omitempty"`
-	Modified string `json:"modified,omitempty"`
-	Status   string `json:"status,omitempty"`
-	Title    string `json:"title,omitempty"`
+	ID        string   `json:"id"`
+	Source    string   `json:"source,omitempty"` // "cli" or "app"
+	Size      string   `json:"size,omitempty"`
+	Modified  string   `json:"modified,omitempty"`
+	Status    string   `json:"status,omitempty"`
+	Title     string   `json:"title,omitempty"`
+	Artifacts []string `json:"artifacts,omitempty"`
 }
 
-// ListConversationsOptions configures `agy conversations list`.
+// ListConversationsOptions configures listing Antigravity conversations.
 type ListConversationsOptions struct {
 	Workspace string
-	Sort      string // "size" (default) or "age"
+	Source    string // "all" (default), "cli", or "app"
+	Sort      string // "recent" (default), "size", or "age"
 	Limit     int    // default 20; 0 = all
-	Query     string // optional case-insensitive substring match on ID, title, or status
+	Query     string // optional case-insensitive substring match on ID, title, status, or artifact name
 }
 
 // RunRequest describes a single Antigravity execution task.
@@ -169,6 +172,7 @@ func parseConversationsOutput(raw, query string) []ConversationInfo {
 		}
 		info := ConversationInfo{
 			ID:       m[1],
+			Source:   ConversationSourceCLI,
 			Size:     strings.TrimSpace(m[2]),
 			Modified: strings.TrimSpace(m[3]),
 			Status:   strings.TrimSpace(m[4]),
